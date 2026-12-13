@@ -1,7 +1,21 @@
-numpy
-scipy
-opencv-python
-matplotlib
-PyWavelets
-numba
-open3d 
+# Core numerics and image processing
+numpy==2.2.6
+scipy==1.15.3
+opencv-python-headless==4.12.0.88
+PyWavelets==1.8.0
+numba==0.61.2
+scikit-learn==1.7.2
+
+# 3D point clouds and meshes (alpha shape, decimation, desktop viewers)
+open3d==0.19.0
+
+# Statistics, tables and plots (noise modelling, dataset statistics)
+pandas==2.3.2
+matplotlib==3.10.6
+seaborn==0.13.2
+# Excel read/write used by the noise-analysis and dataset-statistics scripts
+openpyxl==3.1.5
+
+# Optional: only needed to read .nii / .nii.gz volumes
+# (scripts/analysis/frequency_distribution_analysis.py); not pinned, not installed in the current .venv
+nibabel

@@ -1,0 +1,8 @@
+services:
+  app:
+    build: .
+    image: efficientpointmed:latest
+    volumes:
+      - ./dataset:/app/dataset
+      - ./output:/app/output
+      - ./output_3d_denoise:/app/output_3d_denoise

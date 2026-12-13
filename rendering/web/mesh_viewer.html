@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Mesh Viewer (Three.js)</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #111; font-family: system-ui, sans-serif; }
+  #ui { position: absolute; top: 10px; left: 10px; background: rgba(20,20,20,.85); color: #ddd;
+        padding: 10px 12px; border-radius: 6px; font-size: 13px; line-height: 1.9; min-width: 210px; }
+  #ui label { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .cut { display: flex; align-items: center; gap: 4px; }
+  .cut .pos { flex: 1; min-width: 90px; }
+  #info { margin-top: 6px; color: #9ab; font-size: 12px; white-space: pre; }
+  #drop { position: absolute; inset: 0; display: none; align-items: center; justify-content: center;
+          background: rgba(0,0,0,.6); color: #fff; font-size: 24px; pointer-events: none; }
+</style>
+<script type="importmap">
+{ "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="ui">
+  <b>Mesh viewer</b>
+  <label>Wireframe <input type="checkbox" id="wire" /></label>
+  <label>Flat shading <input type="checkbox" id="flat" /></label>
+  <label>Double sided <input type="checkbox" id="double" checked /></label>
+  <label>Axes <input type="checkbox" id="axes" checked /></label>
+  <label>Opacity <input type="range" id="opacity" min="0.1" max="1" step="0.05" value="1" /></label>
+  <label>Colour <input type="color" id="color" value="#d8c9a8" /></label>
+  <hr style="border:0;border-top:1px solid #444;margin:6px 0" />
+  <b>Cross-section</b>
+  <div class="cut" data-axis="0"><input type="checkbox" class="on" /> X <input type="range" class="pos" min="0" max="1" step="0.002" value="0.5" /><input type="checkbox" class="flip" title="flip side" />⇄</div>
+  <div class="cut" data-axis="1"><input type="checkbox" class="on" /> Y <input type="range" class="pos" min="0" max="1" step="0.002" value="0.5" /><input type="checkbox" class="flip" title="flip side" />⇄</div>
+  <div class="cut" data-axis="2"><input type="checkbox" class="on" /> Z <input type="range" class="pos" min="0" max="1" step="0.002" value="0.5" /><input type="checkbox" class="flip" title="flip side" />⇄</div>
+  <label>Colour inside faces <input type="checkbox" id="inside" checked /></label>
+  <label>Sagittal cut <span><button id="sagL">Canal 1 (low y)</button> <button id="sagR">Canal 2 (high y)</button></span></label>
+  <label><button id="reset">Reset view</button><input type="file" id="file" accept=".ply,.glb,.gltf,.obj,.stl" /></label>
+  <div id="info">Drop a .ply / .glb / .obj / .stl file,
+or open with ?file=mesh.ply</div>
+</div>
+<div id="drop">Drop mesh file</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { PLYLoader } from 'three/addons/loaders/PLYLoader.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
+import { STLLoader } from 'three/addons/loaders/STLLoader.js';
+
+const $ = id => document.getElementById(id);
+
+// ---- coordinate order -------------------------------------------------------------------
+// Files store coordinates as (x, z, y). Swap columns 1 and 2 so the display axes are (x, y, z).
+// Open with ?order=xyz to turn this off. A swap mirrors the model, so triangle winding is
+// reversed as well and normals are recomputed.
+const ORDER = (new URLSearchParams(location.search).get('order') || 'xzy').toLowerCase();
+const SWAPPED = ORDER === 'xzy';
+function fixOrder(geo, isMesh = true) {
+  if (!SWAPPED || geo.userData.reordered) return geo;
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) { const y = pos.getY(i); pos.setY(i, pos.getZ(i)); pos.setZ(i, y); }
+  pos.needsUpdate = true;
+  geo.deleteAttribute('normal');
+  if (isMesh) {
+    if (geo.index) {
+      const ix = geo.index.array;
+      for (let i = 0; i < ix.length; i += 3) { const t = ix[i + 1]; ix[i + 1] = ix[i + 2]; ix[i + 2] = t; }
+      geo.index.needsUpdate = true;
+    } else {
+      for (const name of Object.keys(geo.attributes)) {
+        const a = geo.attributes[name], n = a.itemSize;
+        for (let i = 0; i + 2 < a.count; i += 3)
+          for (let k = 0; k < n; k++) {
+            const t = a.array[(i + 1) * n + k];
+            a.array[(i + 1) * n + k] = a.array[(i + 2) * n + k];
+            a.array[(i + 2) * n + k] = t;
+          }
+        a.needsUpdate = true;
+      }
+    }
+  }
+  geo.computeBoundingBox(); geo.computeBoundingSphere();
+  geo.userData.reordered = true;
+  return geo;
+}
+// display axis (0=x, 1=y, 2=z) along which the two canals are separated (left-right)
+const LR_AXIS = SWAPPED ? 2 : 1;
+
+// ---- renderer / scene / camera -------------------------------------------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.localClippingEnabled = true;           // needed for per-material clipping planes
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x111111);
+
+// Fixed start orientation (no manual rotation needed): jaw upright. The vertical axis of the data is X
+// (file column 0, the shortest extent); high X is inferior, so +X points DOWN the screen (up = -X).
+// Anterior is the low end of the anterior-posterior axis, so the camera starts in front of the jaw,
+// slightly above it, looking posteriorly. AP is display Y (default order) or Z (?order=xyz).
+THREE.Object3D.DEFAULT_UP.set(-1, 0, 0);
+const FRONT_DIR = SWAPPED ? new THREE.Vector3(-0.6, -1.3, 0.3) : new THREE.Vector3(-0.6, 0.3, -1.3);
+const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.01, 1e5);
+camera.up.set(-1, 0, 0);
+camera.position.copy(FRONT_DIR).multiplyScalar(100);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+
+// ---- lighting: hemisphere + key light attached to the camera ---------------
+scene.add(new THREE.HemisphereLight(0xffffff, 0x444455, 0.9));
+const headlight = new THREE.DirectionalLight(0xffffff, 2.0);
+camera.add(headlight);
+scene.add(camera);
+
+const axes = new THREE.AxesHelper(1);
+scene.add(axes);
+
+// ---- model handling -----------------------------------------------------------
+let root = null;
+const materials = [];
+
+function makeMaterial() {
+  const m = new THREE.MeshStandardMaterial({
+    color: $('color').value, roughness: 0.6, metalness: 0.05,
+    side: THREE.DoubleSide, transparent: true,
+  });
+  materials.push(m);
+  return m;
+}
+
+// ---- cross-section clipping -----------------------------------------------------
+// One plane per axis. A plane keeps the half-space where distanceToPoint >= 0.
+const planes = [0, 1, 2].map(() => new THREE.Plane(new THREE.Vector3(-1, 0, 0), 0));
+let bounds = new THREE.Box3(new THREE.Vector3(), new THREE.Vector3(1, 1, 1));
+const AXES = [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1)];
+
+// Inside (back) faces get a contrasting colour so the cut exposes the shell's inner side
+// even on open, non-watertight meshes (a stencil cap would fail on those).
+const backMat = new THREE.MeshStandardMaterial({
+  color: 0xe8743b, roughness: 0.8, side: THREE.BackSide,
+});
+const sectionActive = () => [...document.querySelectorAll('.cut .on')].some(c => c.checked);
+
+function updateClipping() {
+  const active = [];
+  document.querySelectorAll('.cut').forEach(row => {
+    const a = +row.dataset.axis;
+    if (!row.querySelector('.on').checked) return;
+    const t = +row.querySelector('.pos').value;
+    const p = bounds.min.getComponent(a) + t * (bounds.max.getComponent(a) - bounds.min.getComponent(a));
+    const flip = row.querySelector('.flip').checked;
+    planes[a].normal.copy(AXES[a]).multiplyScalar(flip ? 1 : -1);
+    planes[a].constant = flip ? -p : p;
+    active.push(planes[a]);
+  });
+  for (const m of [...materials, backMat]) { m.clippingPlanes = active; m.clipShadows = true; m.needsUpdate = true; }
+  applyUI();
+}
+document.querySelectorAll('.cut input').forEach(el => el.addEventListener('input', updateClipping));
+
+// Sagittal preset: the left-right axis is the one separating the two canals (inferred from the
+// label-1 point cloud, not from image metadata). Cut with a plane of constant coordinate on that
+// axis through one canal, keep the far half, and look along the axis at the cut face.
+function sagittal(t, fromLow) {
+  const A = LR_AXIS;
+  document.querySelectorAll('.cut').forEach(row => {
+    const on = +row.dataset.axis === A;
+    row.querySelector('.on').checked = on;
+    if (on) {
+      row.querySelector('.pos').value = t;
+      row.querySelector('.flip').checked = fromLow;      // flip => keep coordinate >= p
+    }
+  });
+  updateClipping();
+  const size = bounds.getSize(new THREE.Vector3());
+  const dist = Math.max(size.x, size.y, size.z) * 1.4;
+  const target = bounds.getCenter(new THREE.Vector3());
+  target.setComponent(A, bounds.min.getComponent(A) + t * size.getComponent(A));
+  const off = new THREE.Vector3();
+  off.setComponent(A, fromLow ? -dist : dist);
+  controls.target.copy(target);
+  camera.position.copy(target).add(off);
+  controls.update();
+}
+$('sagL').onclick = () => sagittal(0.24, true);     // canal 1 at ~ 15-33% of the axis extent
+$('sagR').onclick = () => sagittal(0.79, false);    // canal 2 at ~ 69-89%
+$('inside').addEventListener('input', applyUI);
+
+function applyUI() {
+  const colourInside = $('inside').checked && sectionActive();
+  backMat.visible = colourInside;
+  if (root) root.traverse(o => { if (o.userData.isBackShell) o.visible = colourInside; });
+  for (const m of materials) {
+    m.wireframe = $('wire').checked;
+    m.flatShading = $('flat').checked;
+    m.side = colourInside ? THREE.FrontSide : ($('double').checked ? THREE.DoubleSide : THREE.FrontSide);
+    m.opacity = +$('opacity').value;
+    m.depthWrite = m.opacity >= 1;
+    if (!m.vertexColors) m.color.set($('color').value);
+    m.needsUpdate = true;
+  }
+  axes.visible = $('axes').checked;
+}
+['wire', 'flat', 'double', 'axes', 'opacity', 'color'].forEach(id => $(id).addEventListener('input', applyUI));
+
+function setModel(obj, stats) {
+  if (root) {
+    scene.remove(root);
+    root.traverse(o => { o.geometry?.dispose(); });
+  }
+  root = obj;
+  scene.add(root);
+  // add a BackSide twin of every mesh (shares geometry) for inside-face colouring
+  const meshes = [];
+  root.traverse(o => { if (o.isMesh) meshes.push(o); });
+  for (const mesh of meshes) {
+    const back = new THREE.Mesh(mesh.geometry, backMat);
+    back.userData.isBackShell = true;
+    mesh.add(back);
+  }
+  frame(root);
+  updateClipping();
+  $('info').textContent = stats;
+}
+
+function frame(obj) {
+  const box = new THREE.Box3().setFromObject(obj);
+  bounds = box.clone();
+  const size = box.getSize(new THREE.Vector3());
+  const center = box.getCenter(new THREE.Vector3());
+  const radius = Math.max(size.x, size.y, size.z) || 1;
+  controls.target.copy(center);
+  camera.position.copy(center).add(FRONT_DIR.clone().multiplyScalar(radius));
+  camera.near = radius / 1000; camera.far = radius * 100;
+  camera.updateProjectionMatrix();
+  axes.scale.setScalar(radius * 0.3);
+  axes.position.copy(box.min);
+  controls.update();
+  window.__home = { pos: camera.position.clone(), target: center.clone() };
+}
+$('reset').onclick = () => {
+  if (!window.__home) return;
+  camera.position.copy(window.__home.pos);
+  controls.target.copy(window.__home.target);
+  controls.update();
+};
+
+function meshFromGeometry(geo) {
+  if (!geo.attributes.normal) geo.computeVertexNormals();
+  const mat = makeMaterial();
+  if (geo.attributes.color) { mat.vertexColors = true; mat.color.set(0xffffff); }
+  return new THREE.Mesh(geo, mat);
+}
+
+function describe(obj, name) {
+  let v = 0, t = 0;
+  obj.traverse(o => {
+    if (!o.isMesh) return;
+    v += o.geometry.attributes.position.count;
+    t += o.geometry.index ? o.geometry.index.count / 3 : o.geometry.attributes.position.count / 3;
+  });
+  return `${name}\nvertices:  ${v.toLocaleString()}\ntriangles: ${t.toLocaleString()}`;
+}
+
+async function loadBuffer(buf, name) {
+  const ext = name.split('.').pop().toLowerCase();
+  let obj;
+  materials.length = 0;       // drop materials of the previously loaded model
+  if (ext === 'ply')      obj = meshFromGeometry(new PLYLoader().parse(buf));
+  else if (ext === 'stl') obj = meshFromGeometry(new STLLoader().parse(buf));
+  else if (ext === 'obj') obj = new OBJLoader().parse(new TextDecoder().decode(buf));
+  else if (ext === 'glb' || ext === 'gltf') {
+    const gltf = await new Promise((res, rej) => new GLTFLoader().parse(buf, '', res, rej));
+    obj = gltf.scene;
+  } else { $('info').textContent = `Unsupported format: .${ext}`; return; }
+
+  // normalise every mesh to our controllable material (keeps vertex colours)
+  obj.traverse(o => {
+    if (!o.isMesh) return;
+    fixOrder(o.geometry);
+    if (o.material?.isMeshStandardMaterial && !o.material.userData.own) {
+      const hasVC = !!o.geometry.attributes.color;
+      const m = makeMaterial();
+      if (hasVC) { m.vertexColors = true; m.color.set(0xffffff); }
+      o.material = m;
+      if (!o.geometry.attributes.normal) o.geometry.computeVertexNormals();
+    } else if (!o.material?.isMeshStandardMaterial) {
+      o.material = makeMaterial();
+      if (!o.geometry.attributes.normal) o.geometry.computeVertexNormals();
+    }
+  });
+  setModel(obj, describe(obj, name));
+}
+
+async function loadURL(url) {
+  try {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
+    await loadBuffer(await r.arrayBuffer(), url.split('?')[0]);
+  } catch (e) { $('info').textContent = `Failed to load ${url}\n${e.message}`; }
+}
+
+async function loadFile(f) { await loadBuffer(await f.arrayBuffer(), f.name); }
+$('file').onchange = e => e.target.files[0] && loadFile(e.target.files[0]);
+addEventListener('dragover', e => { e.preventDefault(); $('drop').style.display = 'flex'; });
+addEventListener('dragleave', () => { $('drop').style.display = 'none'; });
+addEventListener('drop', e => {
+  e.preventDefault(); $('drop').style.display = 'none';
+  if (e.dataTransfer.files[0]) loadFile(e.dataTransfer.files[0]);
+});
+
+const q = new URLSearchParams(location.search).get('file');
+if (q) loadURL(q);
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
+</script>
+</body>
+</html>

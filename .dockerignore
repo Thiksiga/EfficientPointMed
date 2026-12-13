@@ -1,0 +1,12 @@
+.venv/
+myenv310/
+.vs/
+.idea/
+.git/
+**/__pycache__/
+dataset/
+output/
+output_3d_denoise/
+*.png
+*.pdf
+*.ipynb

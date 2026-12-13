@@ -1,5 +1,38 @@
+# Environments
+.venv/
 myenv310/
+
+# Python caches
+__pycache__/
+*.pyc
+
+# IDE / editor state
+.idea/
+.vs/
+
+# Data and generated output (kept on disk, not in git)
 dataset/
 output/
-__pycache__/ 
-.idea/
+output_3d_denoise/
+
+# Console logs from long runs
+logs/
+*.log
+
+# Generated mesh / point cloud exports for the web viewers (regenerate with rendering/web/export_for_web.py,
+# scripts/meshing/surface_reconstruction_*.py and scripts/meshing/decimate_mesh.py)
+rendering/web/*.ply
+rendering/web/*.glb
+
+# Images (plots, slice exports, screenshots) are not pushed to GitHub...
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.bmp
+*.tif
+*.tiff
+*.webp
+# ...except the pictures the README displays (screenshots and noise-model figures)
+!docs/images/*
+!docs/figures/**
