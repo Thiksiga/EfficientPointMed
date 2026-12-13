@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Gaussian Splat Viewer (Three.js)</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #111; font-family: system-ui, sans-serif; }
+  #ui { position: absolute; top: 10px; left: 10px; z-index: 10; background: rgba(20,20,20,.88); color: #ddd;
+        padding: 10px 12px; border-radius: 6px; font-size: 13px; line-height: 1.7; max-width: 300px; }
+  #info { margin: 6px 0; color: #9ab; font-size: 12px; white-space: pre-wrap; }
+  .hint { color: #888; font-size: 12px; }
+  button { margin-right: 4px; }
+</style>
+<script type="importmap">
+{ "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+    "@mkkellogg/gaussian-splats-3d": "https://cdn.jsdelivr.net/npm/@mkkellogg/gaussian-splats-3d@0.4.7/build/gaussian-splats-3d.module.js"
+} }
+</script>
+</head>
+<body>
+<div id="ui">
+  <b>Gaussian splat viewer</b>
+  <div id="info">Loading…</div>
+  <button id="reset">Reset view</button>
+  <div class="hint">Left drag: orbit · right drag: pan · wheel: zoom.<br />
+    Open with <code>?file=&lt;name&gt;.ply</code> (3DGS .ply, .splat or .ksplat).</div>
+</div>
+
+<script type="module">
+import * as GaussianSplats3D from '@mkkellogg/gaussian-splats-3d';
+
+// NOTE: this viewer only renders a scene; it does not train anything. The scene it opens is made by
+// scripts/splatting/points_to_gaussians.py, which initialises one Gaussian per point by fixed rules
+// (no optimisation against images), so it is NOT a trained 3D Gaussian Splatting reconstruction.
+//
+// Viewer settings used below and why:
+//   cameraUp [-1,0,0]             same upright start view as the other viewers (+X down); inferred from the data
+//   start camera                  scene centre + FRONT_DIR * extent: in front of the jaw, slightly above
+//   sharedMemoryForWorkers false  python -m http.server sends no cross-origin-isolation headers
+//   gpuAcceleratedSort false      recommended by the library when shared memory is off (slower sorting)
+//   splatAlphaRemovalThreshold 1  keep the faint bone splats (alpha ~0.25 = 64/255)
+//   progressiveLoad false         load the whole file, then show it
+const $ = id => document.getElementById(id);
+const file = new URLSearchParams(location.search).get('file') || 'gaussians_sampled_20_kn5.ply';
+
+// Start view, same convention as the other viewers: jaw upright (vertical axis X, +X pointing DOWN,
+// so up = -X), camera in front of the jaw, slightly above, looking posteriorly (along +Y).
+const UP = [-1, 0, 0];
+const FRONT_DIR = [-0.6, -1.3, 0.3];
+
+let meta = null;
+try {
+  const r = await fetch(file.replace(/\.(ply|splat|ksplat)$/i, '.meta.json'));
+  if (r.ok) meta = await r.json();
+} catch (e) { /* no meta file: fall back to a generic start view */ }
+
+const center = meta ? meta.center : [0, 0, 0];
+const radius = meta ? Math.max(...meta.extent) * 1.0 : 10;
+const camPos = center.map((c, i) => c + FRONT_DIR[i] * radius);
+
+const viewer = new GaussianSplats3D.Viewer({
+  cameraUp: UP,
+  initialCameraPosition: camPos,
+  initialCameraLookAt: center,
+  // SharedArrayBuffer needs cross-origin-isolation headers that `python -m http.server` does not send,
+  // so use the plain (copying) worker path. The GPU-accelerated sort is recommended off in that mode.
+  sharedMemoryForWorkers: false,
+  gpuAcceleratedSort: false,
+});
+
+try {
+  await viewer.addSplatScene(file, {
+    splatAlphaRemovalThreshold: 1,     // keep even the faint (alpha ~0.25) bone splats
+    showLoadingUI: true,
+    progressiveLoad: false,
+  });
+  viewer.start();
+  $('info').textContent = `${file}\n` + (meta
+    ? `${meta.count.toLocaleString()} Gaussians (${meta.bone_gaussians.toLocaleString()} bone, ${meta.canal_gaussians.toLocaleString()} canal)\n` +
+      `coordinates scaled by ${meta.unit_scale}`
+    : '');
+} catch (e) {
+  $('info').textContent = `Failed to load ${file}\n${e.message || e}`;
+}
+
+$('reset').onclick = () => {
+  try {
+    viewer.camera.position.set(...camPos);
+    viewer.controls.target.set(...center);
+    viewer.controls.update();
+  } catch (e) { location.reload(); }
+};
+</script>
+</body>
+</html>

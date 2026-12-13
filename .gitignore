@@ -23,6 +23,7 @@ logs/
 # scripts/meshing/surface_reconstruction_*.py and scripts/meshing/decimate_mesh.py)
 rendering/web/*.ply
 rendering/web/*.glb
+rendering/web/*.meta.json
 
 # Images (plots, slice exports, screenshots) are not pushed to GitHub...
 *.png

@@ -44,6 +44,7 @@ scripts/                      command-line scripts, one folder per topic
   noise/                        noise model, per-patch analysis, JS-divergence averaging, patch extraction
   analysis/                     wavelet analysis, histograms, dataset statistics
   preprocessing/                gauss_grad_edge_detect.py
+  splatting/                    points_to_gaussians.py: point cloud -> 3D Gaussian splat scene (.ply)
 rendering/                    everything that draws the results
   web/                          Three.js viewers (point cloud, mesh, layers) and export_for_web.py
   desktop/                      Open3D desktop viewers (slice-wise, gradient maps, 3D) and slice export
@@ -228,17 +229,87 @@ These links work while the server above is running.
 | Point cloud | [http://localhost:8000/pointcloud_viewer.html?file=points.ply](http://localhost:8000/pointcloud_viewer.html?file=points.ply) | Labelled point cloud, with colour by file, by height or a solid colour |
 | Mesh | [http://localhost:8000/mesh_viewer.html?file=point_cloud_3d_20_alpha3_mesh_dec1000k.glb](http://localhost:8000/mesh_viewer.html?file=point_cloud_3d_20_alpha3_mesh_dec1000k.glb) | A single mesh, with cross-sections |
 | Layers (bone + canal) | [http://localhost:8000/layers_viewer.html](http://localhost:8000/layers_viewer.html) | Translucent bone mesh with the canal mesh inside it |
+| Gaussian splats | [http://localhost:8000/splat_viewer.html](http://localhost:8000/splat_viewer.html) | The point cloud as 3D Gaussians (see [3D Gaussian splatting](#3d-gaussian-splatting-experimental)) |
 
 Other meshes, by changing `?file=`: `mesh_alpha2` to `mesh_alpha5` (`.glb` / `.ply`), and
 `point_cloud_3d_20_alpha3_mesh_dec2500k.glb` (about 50 MB, slower to load). Any file can also be dragged onto the
 page. The layers viewer takes `?bone=<file>&canal=<file>`, and any other `?name=<file>` adds a layer.
 
-Source files: [`pointcloud_viewer.html`](rendering/web/pointcloud_viewer.html), [`mesh_viewer.html`](rendering/web/mesh_viewer.html), [`layers_viewer.html`](rendering/web/layers_viewer.html).
+Source files: [`pointcloud_viewer.html`](rendering/web/pointcloud_viewer.html), [`mesh_viewer.html`](rendering/web/mesh_viewer.html), [`layers_viewer.html`](rendering/web/layers_viewer.html), [`splat_viewer.html`](rendering/web/splat_viewer.html).
 
 ![Layers viewer: translucent bone mesh (1M triangles) with the canal mesh inside it](docs/images/layers_bone_canal.png)
 
 *Layers viewer: the translucent bone mesh (1,039,673 triangles) with the red canal mesh (33,332 triangles) inside it.
 The panel on the left holds the per-layer controls and the cross-section sliders.*
+
+### 3D Gaussian splatting (experimental)
+
+`scripts/splatting/points_to_gaussians.py` turns the labelled point cloud into a 3D Gaussian Splatting scene, and
+`splat_viewer.html` renders it with the [GaussianSplats3D](https://github.com/mkkellogg/GaussianSplats3D) library on top of Three.js.
+
+```
+python scripts/splatting/points_to_gaussians.py --npy output/3d/3d/pointcloud_sampled_20_kn5.npy --max-points 400000
+python -m http.server 8000 --directory rendering/web
+```
+
+Then open [http://localhost:8000/splat_viewer.html](http://localhost:8000/splat_viewer.html).
+
+> **This is not a trained reconstruction.** Real 3D Gaussian Splatting has two stages: (1) initialise Gaussians
+> from a point cloud, then (2) optimise their position, shape, colour and opacity so that differentiable renders
+> match many photographs taken from known camera poses. This project runs **only stage 1**. There are no camera
+> images (the source is a CBCT volume), so stage 2 is skipped, and **every Gaussian parameter below is set by a
+> fixed rule, not fitted to data**. The result is a point-based splat rendering of the extracted cloud.
+
+**How each Gaussian is built**
+
+| Property | Rule |
+|---|---|
+| Position | The point itself, with the stored `(x, z, y)` columns swapped to native `(x, y, z)`, then multiplied by `--unit-scale`. |
+| Shape | PCA of the point's `k` nearest neighbours: covariance `R diag(s²) Rᵀ` with `s = sqrt(eigenvalue) × scale-mult`. The smallest axis is along the surface normal, so the Gaussian is a flat disc on a surface. Each axis is floored at `min-scale-frac × mean neighbour spacing`. |
+| Colour | Label 1 (canal) red, label 0 (bone) pale. Bone is dimmed by gradient magnitude (factor 0.7 to 1.0, normalised by the 99th percentile of positive gradients). Colours are artificial, **not** sampled from CT intensity. |
+| Opacity | Label 1: 0.95, label 0: 0.25. Fixed, not learned. |
+| Rotation | Unit quaternion from the PCA eigenvectors (stored as `w, x, y, z`). |
+
+**Parameters** (command-line options of `points_to_gaussians.py`; none were tuned against data, they are starting choices)
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--npy` | `output/3d/3d/pointcloud_sampled_20_kn5.npy` | Input cloud, columns `c0 c1 c2 grad label` |
+| `--out` | `rendering/web/gaussians_sampled_20_kn5.ply` | Output scene (a `.meta.json` is written next to it) |
+| `--max-points` | 400,000 | Cap on label-0 points, chosen at random. All label-1 points are always kept. |
+| `--k` | 8 | Neighbours used for each covariance |
+| `--scale-mult` | 1.2 | Multiplier on the PCA standard deviations |
+| `--min-scale-frac` | 0.35 | Scale floor, as a fraction of the mean neighbour spacing |
+| `--opacity-bone` / `--opacity-canal` | 0.25 / 0.95 | Fixed opacities |
+| `--unit-scale` | 0.05 | Multiplier on all coordinates and scales |
+| `--order` | `native` | `native` swaps `(x, z, y)` to `(x, y, z)`. `file` keeps the stored order. |
+| `--seed` | 0 | Seed of the random bone subsample, so runs are reproducible |
+
+Fixed in the code: bone colour `(0.85, 0.79, 0.66)`, canal colour `(0.91, 0.26, 0.23)`, and covariance computed in
+chunks of 200,000 points to bound memory. The cloud used is the curvature-sampled one (1,558,246 points: 1,542,178
+bone, 16,068 canal), which gives 400,000 + 16,068 = 416,068 Gaussians, 28 MB.
+
+**Assumptions**
+
+1. The stored column order is `(x, z, y)` and is swapped to native `(x, y, z)`, the same swap the other viewers apply.
+2. Label 1 is the canal. Every other label value is treated as bone.
+3. The points lie on surfaces (they are gradient-edge points), so a flat disc is a sensible shape. In dense interior regions this holds only approximately.
+4. Gaussian size follows point spacing, so thinning the bone points with `--max-points` makes the remaining Gaussians larger. This is intended: it keeps the surface covered.
+5. Neighbours are searched separately inside each label, because canal and bone points have different spacing.
+6. Colour is view-independent (spherical-harmonics degree 0, no `f_rest_*` coefficients) and is set by label, not by the image.
+7. The cloud has no normals and no per-point colour, so the `nx ny nz` fields are written as 0.
+8. Coordinates are scaled by 0.05 because splat viewers struggle with scenes thousands of units wide. Scales get the same factor, so the shape is unchanged.
+
+**Viewer settings** (`splat_viewer.html`)
+
+| Setting | Value | Why |
+|---|---|---|
+| `cameraUp` | `[-1, 0, 0]` | Same upright start view as the other viewers (`+X` down). This orientation is inferred from the data, not from scan metadata. |
+| Start camera | centre + `(-0.6, -1.3, 0.3) × extent` | In front of the jaw, slightly above, looking posteriorly |
+| `sharedMemoryForWorkers` | `false` | `python -m http.server` does not send the cross-origin-isolation headers that shared memory needs |
+| `gpuAcceleratedSort` | `false` | The library recommends this when shared memory is off. Sorting is slower than its default. |
+| `splatAlphaRemovalThreshold` | 1 | Keeps even the faint (alpha about 0.25) bone splats |
+| `progressiveLoad` | `false` | Load the whole file before showing it |
 
 ### Controls
 
